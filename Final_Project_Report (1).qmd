@@ -1,0 +1,194 @@
+---
+title: "Household Income and Life Expectancy in the United States"
+author: "Ragav Pandikaran"
+format:
+  pdf:
+    toc: false
+    number-sections: false
+    geometry: margin=0.8in
+    fontsize: 11pt
+execute:
+  echo: false
+  message: false
+  warning: false
+---
+
+```{r}
+#| include: false
+# Income and life expectancy across U.S. states, 2022
+# Run from the project folder. Only base R is needed for analysis.
+
+# 1. Import and inspect the two source table extracts.
+income_raw <- read.csv("data/ACS_income_2022.csv", na.strings = c("", "*"))
+life_raw <- read.csv("data/CDC_life_expectancy_2022.csv", na.strings = c("", "*"))
+dim(income_raw); dim(life_raw)
+str(income_raw); str(life_raw)
+head(income_raw); head(life_raw)
+colSums(is.na(income_raw)); colSums(is.na(life_raw))
+sum(duplicated(income_raw)); sum(duplicated(life_raw))
+
+# 2. Clean and restrict to the 50 states (exclude D.C., U.S., Puerto Rico).
+income_raw$state <- trimws(income_raw$state)
+life_raw$state <- trimws(life_raw$state)
+print(setdiff(income_raw$state, state.name))
+print(setdiff(life_raw$state, state.name))
+stopifnot(!anyDuplicated(income_raw$state), !anyDuplicated(life_raw$state))
+income <- subset(income_raw, state %in% state.name)
+life <- subset(life_raw, state %in% state.name)
+stopifnot(is.numeric(income$median_income), is.numeric(life$life_expectancy))
+print(colSums(is.na(income))); print(colSums(is.na(life)))
+print(summary(income$median_income)); print(summary(life$life_expectancy))
+print(table(life$quartile, useNA = "ifany"))
+stopifnot(all(income$median_income > 0), all(life$life_expectancy > 0 & life$life_expectancy < 120))
+# Flag potential outliers using the 1.5-IQR rule; retain valid observations.
+print(boxplot.stats(income$median_income)$out)
+print(boxplot.stats(life$life_expectancy)$out)
+
+# 3. Join on state name and verify the one-to-one match.
+print(setdiff(income$state, life$state)); print(setdiff(life$state, income$state))
+joined <- merge(income, life, by = "state", all = FALSE)
+print(dim(joined))
+stopifnot(nrow(joined) == 50, !anyDuplicated(joined$state))
+print(colSums(is.na(joined)))
+stopifnot(all(complete.cases(joined)))
+joined$income_10k <- joined$median_income / 10000
+
+# 4. Explore the variables.
+print(summary(joined[c("median_income", "life_expectancy")]))
+print(sapply(joined[c("median_income", "life_expectancy")], sd))
+correlation <- cor(joined$income_10k, joined$life_expectancy)
+print(correlation)
+
+# 5. Fit and inspect a simple linear regression.
+model <- lm(life_expectancy ~ income_10k, data = joined)
+print(summary(model)); print(confint(model))
+joined$residual <- residuals(model)
+joined$cooks_distance <- cooks.distance(model)
+print(head(joined[order(-joined$cooks_distance), c("state", "residual", "cooks_distance")], 5))
+# Sensitivity check: does the slope change substantially without Alaska?
+model_no_alaska <- lm(life_expectancy ~ income_10k, data = subset(joined, state != "Alaska"))
+print(coef(model_no_alaska))
+
+# 6. Define figures used in the report.
+plot_distributions <- function() {
+  old <- par(mfrow = c(1, 2), mar = c(4.5, 4.2, 2.5, 1))
+  on.exit(par(old))
+  hist(joined$median_income / 1000, breaks = seq(50, 100, 10),
+       col = "#3A718A", border = "white", right = FALSE, main = "Household income",
+       xlab = "Median household income ($1,000s)", ylab = "Number of states")
+  hist(joined$life_expectancy, breaks = seq(72, 81, 1),
+       col = "#3A718A", border = "white", right = FALSE, main = "Life expectancy",
+       xlab = "Life expectancy (years)", ylab = "Number of states")
+}
+plot_relationship <- function() {
+  plot(joined$median_income / 1000, joined$life_expectancy,
+       pch = 19, col = "#3A718A", xlab = "Median household income ($1,000s)",
+       ylab = "Life expectancy (years)")
+  abline(a = coef(model)[1], b = coef(model)[2] / 10, col = "#AA593B", lwd = 2)
+  for (s in c("Alaska", "West Virginia", "Hawaii")) {
+    i <- which(joined$state == s)
+    text(joined$median_income[i] / 1000, joined$life_expectancy[i], s,
+         pos = if (s == "Hawaii") 2 else 4, cex = 0.75)
+  }
+}
+plot_diagnostics <- function() {
+  old <- par(mfrow = c(1, 2), mar = c(4.5, 4.2, 2.5, 1))
+  on.exit(par(old))
+  plot(fitted(model), residuals(model), pch = 19, col = "#3A718A",
+       xlab = "Fitted life expectancy (years)", ylab = "Residual (years)",
+       main = "Residuals vs. fitted values")
+  abline(h = 0, lty = 2, col = "#AA593B")
+  qqnorm(residuals(model), pch = 19, col = "#3A718A", main = "Normal Q-Q plot")
+  qqline(residuals(model), col = "#AA593B", lwd = 2)
+}
+```
+
+## Research question
+
+For this project, I wanted to see if states with higher median household incomes also have higher life expectancies. I chose this as healthcare food access, nutrition all can possibility vary in quality based of income and price. I used data from all 50 U.S. states for 2022. I am comparing states rather than individual people.
+
+## Data sources
+
+**Dataset 1 (Household income):** I used Table 1 from the U.S. Census Bureau report *Household Income in States and Metropolitan Areas: 2022*. Every row represents a certain location and includes the median household income and margin of error in 2022. This data set used a 90 percent confidence interval. The survey asks about income over the past 12 months, so some of the income was earned in 2021. It does not include people living in groups.
+
+**Dataset 2 (Life expectancy):** I used the total population table from the CDC/National Center for Health Statistics report *U.S. Life Expectancy at Birth by Sex, 2022*. Each row represents a location. Life expectancy is tracked in years and is based on the death rates
+
+The CSV files contain the 2022 values copied from the original tables before cleaning. Links to both sources are at the end of the report.
+
+## Data preparation and combination
+
+I began by importing both CSV files. The income dataset had 53 rows and 3 columns, and the life expectancy dataset had 52 rows and 4 columns. I checked the variable types, missing values and duplicates. State names and quartile groups are categorical, while the estimates and error measures are numeric. There were no duplicates. The CDC row for the United States had missing values for quartile and standard error. I removed the U.S. location like, Washington, D.C., and Puerto Rico as my focus is on the 50 states not territories.
+
+After cleaning, both datasets had 50 rows with no missing values. I checked for unusual values using the 1.5-IQR rule, and none were flagged. The income and life expectancy values were also in reasonable ranges. I then used `merge()` to join the two datasets by state name. All 50 states matched, giving me one dataset with 50 rows and 6 columns. I also divided income by 10,000 so the regression would be easier to explain.
+
+## Exploratory data analysis
+
+| Variable | Minimum | Median | Mean | Maximum |
+|:--|--:|--:|--:|--:|
+| Household income (\$) | 52,719 | 71,884 | 73,914 | 96,346 |
+| Life expectancy (years) | 72.2 | 77.3 | 76.88 | 80.0 |
+
+The mean income in this table is the average of the 50 state medians, not the median income for the entire country. The standard deviations are \$11,826 for income and 2.02 years for life expectancy.
+
+\newpage
+
+```{r}
+#| fig-width: 8
+#| fig-height: 2.8
+#| out-width: "95%"
+plot_distributions()
+```
+
+**Figure 1.** Most states have a median household income between \$60,000 and \$80,000. Most also have a life expectancy between 75 and 80 years. The graphs show that there is a noticeable difference between states.
+
+```{r}
+#| fig-width: 7
+#| fig-height: 3.25
+#| out-width: "95%"
+plot_relationship()
+```
+
+**Figure 2.** From the scatterplot, I noticed that life expectancy generally goes up as income increases. The correlation coefficient is 0.825, which shows a strong positive relationship. West Virginia is low in both variables, while Hawaii is high in both. Alaska is an interesting exception because it has a higher income but a lower life expectancy than expected. Since the points mostly follow an upward trend, I decided to use linear regression. Confounding variables could be climate.
+
+\newpage
+
+## Modeling and results
+
+I used a simple linear regression because both variables are numeric and the scatterplot shows a straight upward trend. Life expectancy is my response variable, and median household income (in units of \$10,000) is my explanatory variable. Each state is given equal weight.
+
+The equation is:
+
+$$\widehat{\text{Life expectancy}} = 66.483 + 1.407(\text{Income}/10,000)$$
+
+| Statistic | Estimate |
+|:--|--:|
+| Income slope (years per \$10,000) | 1.407 |
+| Standard error of slope | 0.139 |
+| 95% confidence interval for slope | 1.127 to 1.687 |
+| p-value for slope | < 0.001 |
+| R-squared | 0.680 |
+
+The model estimates that for every \$10,000 difference in median household income, life expectancy is about 1.41 years higher on average. The R-squared value is 0.680, meaning that income explains about 68% of the differences in life expectancy in this model. The p-value is below 0.001. The intercept is not very useful here because none of the states have a median income close to zero.
+
+```{r}
+#| fig-width: 8
+#| fig-height: 2.8
+#| out-width: "95%"
+plot_diagnostics()
+```
+
+**Figure 3.** I checked the residual and Q-Q plots to see how well the model fits. The residuals do unfortunately have a small curve, so the model is not perfect, but there is no clear funnel shape. The Q-Q plot is close to a straight line. Alaska had the largest residual in absolute value and the highest Cook's distance (0.196). I attempted running the model without Alaska, and the slope changed to 1.47. Since the result was fairly similar, I kept all 50 states. I think the model is useful for showing the general relationship, but nearby states may be similar, and the data estimates have different levels of uncertainty.
+
+\newpage
+
+## Conclusion and limitations
+
+Overall, I found that states with higher median household incomes generally had higher life expectancies in 2022. The correlation of 0.825 supports this finding. The regression also shows that a \$10,000 difference in income was associated with about 1.41 more years of life expectancy. The 95% confidence interval for this estimate was about 1.13 to 1.69 years.
+
+One limitation is that this does not prove that having a higher income causes someone to live longer. Other factors such as education, climate, healthcare, cost of living and drug use could play a role. I also only looked at one year and treated every state equally, even though some states have much larger populations. I did not account for similarities between nearby states or uncertainty in the source estimates. The confidence interval depends on the model's assumptions, rather than a random sample of states. If I were to continue this project, I would look at more years and include other variables, such as healthcare access and education.
+
+## References
+
+1. U.S. Census Bureau. (2023). *Household Income in States and Metropolitan Areas: 2022*. Table 1, American Community Survey Brief ACSBR-017. [Source report](https://www.census.gov/content/dam/Census/library/publications/2023/acs/acsbr-017.pdf). Accessed December 12, 2026.
+
+2. Centers for Disease Control and Prevention, National Center for Health Statistics. *U.S. Life Expectancy at Birth by Sex, 2022*. Total population data table. [Source table](https://www.cdc.gov/nchs/data-visualization/state-life-expectancy/index_2022.htm). Accessed December 12, 2026.
